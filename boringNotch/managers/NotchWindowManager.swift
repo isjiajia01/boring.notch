@@ -28,6 +28,11 @@ final class NotchWindowManager {
     let primaryViewModel: BoringViewModel
     private var primaryDragDetector: DragDetector?
 
+    /// UUIDs of screens whose notch was opened by the drag detector rather
+    /// than by a hover/tap. Only those are closed when the drag leaves the
+    /// notch region — a notch the user opened themselves must stay open.
+    private var dragOpenedNotchUUIDs: Set<String> = []
+
     private(set) var isScreenLocked: Bool = false
     private var windowScreenDidChangeObserver: Any?
     private var previousScreens: [NSScreen]?
@@ -352,6 +357,12 @@ final class NotchWindowManager {
             }
         }
 
+        detector.onDragExitsNotchRegion = { [weak self] in
+            Task { @MainActor in
+                self?.handleDragExitsNotchRegion(onScreen: screen)
+            }
+        }
+
         if Defaults[.displayMode] == .allDisplays {
             contexts[uuid]?.dragDetector = detector
         } else {
@@ -364,15 +375,36 @@ final class NotchWindowManager {
         guard Defaults[.boringShelf] else { return }
         guard let uuid = screen.displayUUID else { return }
 
+        // A notch that was already open (opened by the user) isn't ours to close.
+        dragOpenedNotchUUIDs.remove(uuid)
+
         let coordinator = BoringViewCoordinator.shared
         if Defaults[.displayMode] == .allDisplays, let viewModel = contexts[uuid]?.viewModel {
             if viewModel.open() {
                 coordinator.currentView = .shelf
+                dragOpenedNotchUUIDs.insert(uuid)
             }
         } else if Defaults[.displayMode] != .allDisplays, let windowScreen = primaryWindow?.screen, screen == windowScreen {
             if primaryViewModel.open() {
                 coordinator.currentView = .shelf
+                dragOpenedNotchUUIDs.insert(uuid)
             }
+        }
+    }
+
+    private func handleDragExitsNotchRegion(onScreen screen: NSScreen) {
+        guard let uuid = screen.displayUUID else { return }
+        guard dragOpenedNotchUUIDs.contains(uuid) else { return }
+        dragOpenedNotchUUIDs.remove(uuid)
+
+        let viewModel = Defaults[.displayMode] == .allDisplays
+            ? contexts[uuid]?.viewModel
+            : (primaryWindow?.screen == screen ? primaryViewModel : nil)
+
+        // Close only when the notch is still open and untouched by the user
+        // in the meantime (close() itself respects preventNotchClose).
+        if let viewModel, viewModel.notchState == .open {
+            viewModel.close()
         }
     }
 
